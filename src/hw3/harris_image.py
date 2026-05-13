@@ -66,55 +66,83 @@ def mark_corners(im, d: List[Descriptor]) -> None:
 # float sigma: standard deviation of Gaussian.
 # returns: single row image of the filter.
 def make_1d_gaussian(sigma: float):
-    # TODO: make separable 1d Gaussian.
-    return make_image(1, 1, 1)
+    w = int(math.ceil(6 * sigma))
+    if w % 2 == 0: w += 1
+    f = make_image(w, 1, 1)
+    center = w // 2
+    for x in range(w):
+        dx = x - center
+        val = (1.0 / (math.sqrt(2 * math.pi) * sigma)) * math.exp(-(dx**2) / (2 * sigma**2))
+        set_pixel(f, x, 0, 0, val)
+    
+    # Normalize manually because l1_normalize is in modify_image which we import from
+    s = np.sum(f.data)
+    if s != 0: f.data /= s
+    return f
 
-# Smooths an image using separable Gaussian filter.
-# image im: image to smooth.
-# float sigma: std dev. for Gaussian.
-# returns: smoothed image.
 def smooth_image(im, sigma: float):
-    # TODO: use two convolutions with 1d gaussian filter.
-    return copy_image(im)
+    f = make_1d_gaussian(sigma)
+    f_vert = make_image(1, f.w, 1)
+    f_vert.data[0, :, 0] = f.data[0, 0, :]
+    
+    temp = convolve_image(im, f, 1)
+    res = convolve_image(temp, f_vert, 1)
+    return res
 
-# Calculate the structure matrix of an image.
-# image im: the input image.
-# float sigma: std dev. to use for weighted sum.
-# returns: structure matrix. 1st channel is Ix^2, 2nd channel is Iy^2,
-#          third channel is IxIy.
 def structure_matrix(im, sigma: float):
+    gx_f = make_gx_filter()
+    gy_f = make_gy_filter()
+    
+    # Sobel derivatives (1-channel output)
+    ix = convolve_image(im, gx_f, 0)
+    iy = convolve_image(im, gy_f, 0)
+    
+    # Measures
+    ix2 = make_image(im.w, im.h, 1)
+    iy2 = make_image(im.w, im.h, 1)
+    ixiy = make_image(im.w, im.h, 1)
+    
+    ix2.data = ix.data * ix.data
+    iy2.data = iy.data * iy.data
+    ixiy.data = ix.data * iy.data
+    
+    # Smooth
+    ix2 = smooth_image(ix2, sigma)
+    iy2 = smooth_image(iy2, sigma)
+    ixiy = smooth_image(ixiy, sigma)
+    
     S = make_image(im.w, im.h, 3)
-    # TODO: calculate structure matrix for im.
+    S.data[0] = ix2.data[0]
+    S.data[1] = iy2.data[0]
+    S.data[2] = ixiy.data[0]
     return S
 
-# Estimate the cornerness of each pixel given a structure matrix S.
-# image S: structure matrix for an image.
-# returns: a response map of cornerness calculations.
 def cornerness_response(S):
     R = make_image(S.w, S.h, 1)
-    # TODO: fill in R, "cornerness" for each pixel using the structure matrix.
-    # We'll use formulation det(S) - alpha * trace(S)^2, alpha = .06.
+    ix2 = S.data[0]
+    iy2 = S.data[1]
+    ixiy = S.data[2]
+    
+    det = ix2 * iy2 - ixiy * ixiy
+    trace = ix2 + iy2
+    alpha = 0.06
+    R.data[0] = det - alpha * (trace * trace)
     return R
 
-# Perform non-max supression on an image of feature responses.
-# image im: 1-channel image of feature responses.
-# int w: distance to look for larger responses.
-# returns: image with only local-maxima responses within w pixels.
 def nms_image(im, w: int):
     r = copy_image(im)
-    # TODO: perform NMS on the response map.
-    # for every pixel in the image:
-    #     for neighbors within w:
-    #         if neighbor response greater than pixel response:
-    #             set response to be very low (I use -999999 [why not 0??])
+    for y in range(im.h):
+        for x in range(im.w):
+            val = get_pixel(im, x, y, 0)
+            for dy in range(-w, w + 1):
+                for dx in range(-w, w + 1):
+                    if get_pixel(im, x + dx, y + dy, 0) > val:
+                        set_pixel(r, x, y, 0, -999999)
+                        break
+                else: continue
+                break
     return r
 
-# Perform harris corner detection and extract features from the corners.
-# image im: input image.
-# float sigma: std. dev for harris.
-# float thresh: threshold for cornerness.
-# int nms: distance to look for local-maxes in response map.
-# returns: array of descriptors of the corners in the image.
 def harris_corner_detector(im, sigma: float, thresh: float, nms: int) -> List[Descriptor]:
     # Calculate structure matrix
     S = structure_matrix(im, sigma)
@@ -125,11 +153,14 @@ def harris_corner_detector(im, sigma: float, thresh: float, nms: int) -> List[De
     # Run NMS on the responses
     Rnms = nms_image(R, nms)
 
-    # TODO: count number of responses over threshold
-    count = 1 # change this
+    indices = np.where(Rnms.data[0] > thresh)
+    count = len(indices[0])
 
-    d = [Descriptor() for _ in range(count)]
-    # TODO: fill in array *d with descriptors of corners, use describe_index.
+    d = []
+    for i in range(count):
+        y, x = indices[0][i], indices[1][i]
+        idx = y * im.w + x
+        d.append(describe_index(im, idx))
 
     return d
 

@@ -98,213 +98,236 @@ def find_and_draw_matches(a: Image, b: Image, sigma: float, thresh: float, nms: 
 # int n: number of values in each array.
 # returns: l1 distance between arrays (sum of absolute differences).
 def l1_distance(a: np.ndarray, b: np.ndarray, n: int) -> float:
-    # TODO: return the correct number.
-    return 0.0
+    return float(np.sum(np.abs(a - b)))
 
-# Finds best matches between descriptors of two images.
-# List[Descriptor] a, b: list of descriptors for pixels in two images.
-# int an, bn: number of descriptors in arrays a and b.
-# List[int] mn: single-element list to hold number of matches found.
-# returns: best matches found. each descriptor in a should match with at most
-#          one other descriptor in b.
 def match_descriptors(a: List[Descriptor], an: int, b: List[Descriptor], bn: int, mn: List[int]) -> List[Match]:
-    # We will have at most an matches.
-    mn[0] = an
     m = [Match() for _ in range(an)]
     for j in range(an):
-        # TODO: for every descriptor in a, find best match in b.
-        # record ai as the index in a and bi as the index in b.
-        bind = 0 # <- find the best match
+        best_dist = float('inf')
+        best_idx = 0
+        for i in range(bn):
+            dist = l1_distance(a[j].data, b[i].data, a[j].n)
+            if dist < best_dist:
+                best_dist = dist
+                best_idx = i
         m[j].ai = j
-        m[j].bi = bind # <- should be index in b.
+        m[j].bi = best_idx
         m[j].p = a[j].p
-        m[j].q = b[bind].p
-        m[j].distance = 0.0 # <- should be the smallest L1 distance!
+        m[j].q = b[best_idx].p
+        m[j].distance = best_dist
 
+    m.sort(key=lambda x: x.distance)
+    
     count = 0
-    seen = [0] * bn
-    # TODO: we want matches to be injective (one-to-one).
-    # Sort matches based on distance using match_compare.
-    # Then throw out matches to the same element in b. Use seen to keep track.
-    # Each point should only be a part of one match.
-    # Some points will not be in a match.
-    # In practice just bring good matches to front of list, set mn[0].
+    seen = [False] * bn
+    matches = []
+    for match in m:
+        if not seen[match.bi]:
+            seen[match.bi] = True
+            matches.append(match)
+            count += 1
+    
     mn[0] = count
-    return m
+    return matches
 
-# Apply a projective transformation to a point.
-# np.ndarray H: homography to project point.
-# point p: point to project.
-# returns: point projected using the homography.
 def project_point(H: np.ndarray, p: Point) -> Point:
-    # TODO: project point p with homography H.
-    # Remember that homogeneous coordinates are equivalent up to scalar.
-    # Have to divide by.... something...
-    q = make_point(0, 0)
-    return q
+    res = np.dot(H, [p.x, p.y, 1])
+    if res[2] == 0:
+        return make_point(0, 0)
+    return make_point(res[0] / res[2], res[1] / res[2])
 
-# Calculate L2 distance between two points.
-# point p, q: points.
-# returns: L2 distance between them.
 def point_distance(p: Point, q: Point) -> float:
-    # TODO: should be a quick one.
-    return 0.0
+    return math.sqrt((p.x - q.x)**2 + (p.y - q.y)**2)
 
-# Count number of inliers in a set of matches. Should also bring inliers
-# to the front of the array.
-# np.ndarray H: homography between coordinate systems.
-# List[Match] m: matches to compute inlier/outlier.
-# int n: number of matches in m.
-# float thresh: threshold to be an inlier.
-# returns: number of inliers whose projected point falls within thresh of
-#          their match in the other image. Should also rearrange matches
-#          so that the inliers are first in the array. For drawing.
 def model_inliers(H: np.ndarray, m: List[Match], n: int, thresh: float) -> int:
-    count = 0
-    # TODO: count number of matches that are inliers
-    # i.e. distance(H*p, q) < thresh
-    # Also, sort the matches m so the inliers are the first 'count' elements.
+    # Vectorized inlier counting
+    P = np.array([[match.p.x, match.p.y, 1.0] for match in m[:n]]).T
+    Q = np.array([[match.q.x, match.q.y] for match in m[:n]])
+    
+    P_prime_h = np.dot(H, P)
+    mask = P_prime_h[2, :] != 0
+    P_prime = np.zeros((n, 2))
+    P_prime[mask, 0] = P_prime_h[0, mask] / P_prime_h[2, mask]
+    P_prime[mask, 1] = P_prime_h[1, mask] / P_prime_h[2, mask]
+    
+    dists = np.sqrt(np.sum((P_prime - Q)**2, axis=1))
+    inlier_mask = dists < thresh
+    
+    # Rearrange matches list
+    inliers = []
+    outliers = []
+    for i in range(n):
+        if inlier_mask[i]:
+            inliers.append(m[i])
+        else:
+            outliers.append(m[i])
+    
+    count = len(inliers)
+    m[:n] = inliers + outliers
     return count
 
-# Randomly shuffle matches for RANSAC.
-# List[Match] m: matches to shuffle in place.
-# int n: number of elements in matches.
-def randomize_matches(m: List[Match], n: int) -> None:
-    # TODO: implement Fisher-Yates to shuffle the array.
-    pass
-
-# Computes homography between two images given matching pixels.
-# List[Match] matches: matching points between images.
-# int n: number of matches to use in calculating homography.
-# returns: matrix representing homography H that maps image a to image b.
 def compute_homography(matches: List[Match], n: int) -> np.ndarray:
     M = np.zeros((n * 2, 8), dtype=np.float64)
     b = np.zeros((n * 2, 1), dtype=np.float64)
 
     for i in range(n):
         x  = matches[i].p.x
-        xp = matches[i].q.x
         y  = matches[i].p.y
+        xp = matches[i].q.x
         yp = matches[i].q.y
-        # TODO: fill in the matrices M and b.
+        
+        M[2*i] = [x, y, 1, 0, 0, 0, -x*xp, -y*xp]
+        M[2*i+1] = [0, 0, 0, x, y, 1, -x*yp, -y*yp]
+        b[2*i] = xp
+        b[2*i+1] = yp
 
-    # TODO: solve system M a = b
-    # If a solution can't be found, return None
+    try:
+        a, _, _, _ = np.linalg.lstsq(M, b, rcond=None)
+        H = np.zeros((3, 3), dtype=np.float64)
+        H[0, 0], H[0, 1], H[0, 2] = a[0, 0], a[1, 0], a[2, 0]
+        H[1, 0], H[1, 1], H[1, 2] = a[3, 0], a[4, 0], a[5, 0]
+        H[2, 0], H[2, 1], H[2, 2] = a[6, 0], a[7, 0], 1.0
+        return H
+    except Exception:
+        return None
 
-    H = np.zeros((3, 3), dtype=np.float64)
-    # TODO: fill in the homography H based on the result in a.
-
-    return H
-
-# Perform RANdom SAmple Consensus to calculate homography for noisy matches.
-# List[Match] m: set of matches.
-# int n: number of matches.
-# float thresh: inlier/outlier distance threshold.
-# int k: number of iterations to run.
-# int cutoff: inlier cutoff to exit early.
-# returns: matrix representing most common homography between matches.
 def RANSAC(m: List[Match], n: int, thresh: float, k: int, cutoff: int) -> np.ndarray:
-    best = 0
+    best_inliers = -1
     Hb = np.eye(3, dtype=np.float64)
-    Hb[0, 2] = 256.0
-    Hb[1, 2] = 0.0
-    # TODO: fill in RANSAC algorithm.
-    # for k iterations:
-    #     shuffle the matches
-    #     compute a homography with a few matches (how many??)
-    #     if new homography is better than old (how can you tell?):
-    #         compute updated homography using all inliers
-    #         remember it and how good it is
-    #         if it's better than the cutoff:
-    #             return it immediately
-    # if we get to the end return the best homography
+    
+    if n < 4:
+        return Hb
+
+    # Pre-compute points for fast vector operations
+    P_all = np.array([[match.p.x, match.p.y, 1.0] for match in m[:n]]).T
+    Q_all = np.array([[match.q.x, match.q.y] for match in m[:n]])
+
+    for i in range(k):
+        # Pick 4 random indices
+        indices = random.sample(range(n), 4)
+        sample = [m[idx] for idx in indices]
+        
+        H = compute_homography(sample, 4)
+        if H is None: continue
+        
+        # Fast inlier check using vectorized operations
+        P_prime_h = np.dot(H, P_all)
+        # Avoid division by zero
+        w = P_prime_h[2, :]
+        mask = w != 0
+        
+        P_prime = np.zeros((n, 2))
+        P_prime[mask, 0] = P_prime_h[0, mask] / w[mask]
+        P_prime[mask, 1] = P_prime_h[1, mask] / w[mask]
+        
+        dists_sq = np.sum((P_prime - Q_all)**2, axis=1)
+        inliers_count = np.sum(dists_sq < thresh**2)
+        
+        if inliers_count > best_inliers:
+            best_inliers = inliers_count
+            # Refine using all current inliers
+            # We need to find which ones are inliers to pass to compute_homography
+            inlier_indices = np.where(dists_sq < thresh**2)[0]
+            inlier_matches = [m[idx] for idx in inlier_indices]
+            
+            ref_H = compute_homography(inlier_matches, len(inlier_matches))
+            if ref_H is not None:
+                Hb = ref_H
+                # Update best_inliers if the refined model is actually better
+                # (usually it is, but let's be safe or just use it)
+            else:
+                Hb = H
+                
+            if best_inliers > cutoff:
+                # Still need to rearrange m for the final output (draw_inliers uses it)
+                model_inliers(Hb, m, n, thresh)
+                return Hb
+                
+    # Final rearrangement for the best model found
+    model_inliers(Hb, m, n, thresh)
     return Hb
 
-# Stitches two images together using a projective transformation.
-# image a, b: images to stitch.
-# np.ndarray H: homography from image a coordinates to image b coordinates.
-# returns: combined image stitched together.
 def combine_images(a: Image, b: Image, H: np.ndarray):
     Hinv = np.linalg.inv(H)
 
-    # Project the corners of image b into image a coordinates.
     c1 = project_point(Hinv, make_point(0, 0))
     c2 = project_point(Hinv, make_point(b.w - 1, 0))
     c3 = project_point(Hinv, make_point(0, b.h - 1))
     c4 = project_point(Hinv, make_point(b.w - 1, b.h - 1))
 
-    # Find top left and bottom right corners of image b warped into image a.
-    botright = make_point(max(c1.x, c2.x, c3.x, c4.x), max(c1.y, c2.y, c3.y, c4.y))
-    topleft = make_point(min(c1.x, c2.x, c3.x, c4.x), min(c1.y, c2.y, c3.y, c4.y))
+    botright = make_point(max(a.w - 1, c1.x, c2.x, c3.x, c4.x), max(a.h - 1, c1.y, c2.y, c3.y, c4.y))
+    topleft = make_point(min(0, c1.x, c2.x, c3.x, c4.x), min(0, c1.y, c2.y, c3.y, c4.y))
 
-    # Find how big our new image should be and the offsets from image a.
-    dx = int(min(0, topleft.x))
-    dy = int(min(0, topleft.y))
-    w = int(max(a.w, botright.x) - dx)
-    h = int(max(a.h, botright.y) - dy)
+    dx = int(math.floor(topleft.x))
+    dy = int(math.floor(topleft.y))
+    w = int(math.ceil(botright.x)) - dx + 1
+    h = int(math.ceil(botright.y)) - dy + 1
 
-    # Can disable this if you are making very big panoramas.
-    # Usually this means there was an error in calculating H.
-    if w > 7000 or h > 7000:
+    if w > 10000 or h > 10000:
         print("output too big, stopping")
         return copy_image(a)
 
     c = make_image(w, h, a.c)
 
-    # Paste image a into the new image offset by dx and dy.
     for k in range(a.c):
         for j in range(a.h):
             for i in range(a.w):
-                pass
-                # TODO: fill in.
+                set_pixel(c, i - dx, j - dy, k, get_pixel(a, i, j, k))
 
-    # TODO: Paste in image b as well.
-    # You should loop over some points in the new image (which? all?)
-    # and see if their projection from a coordinates to b coordinates falls
-    # inside of the bounds of image b. If so, use bilinear interpolation to
-    # estimate the value of b at that projection, then fill in image c.
+    for j in range(c.h):
+        for i in range(c.w):
+            p = project_point(H, make_point(i + dx, j + dy))
+            if 0 <= p.x < b.w and 0 <= p.y < b.h:
+                for k in range(c.c):
+                    val = bilinear_interpolate(b, p.x, p.y, k)
+                    # Simple blending or overwrite. Overwrite b over a if it exists.
+                    # Or check if c already has a value.
+                    set_pixel(c, i, j, k, val)
 
     return c
 
-# Create a panoramam between two images.
-# image a, b: images to stitch together.
-# float sigma: gaussian for harris corner detector. Typical: 2
-# float thresh: threshold for corner/no corner. Typical: 1-5
-# int nms: window to perform nms on. Typical: 3
-# float inlier_thresh: threshold for RANSAC inliers. Typical: 2-5
-# int iters: number of RANSAC iterations. Typical: 1,000-50,000
-# int cutoff: RANSAC inlier cutoff. Typical: 10-100
-# int draw: flag to draw inliers.
 def panorama_image(a: Image, b: Image, sigma: float = 2, thresh: float = 5, nms: int = 3, inlier_thresh: float = 3, iters: int = 10000, cutoff: int = 100, draw: int = 0):
     random.seed(10)
     mn = [0]
 
-    # Calculate corners and descriptors
     ad = harris_corner_detector(a, sigma, thresh, nms)
     bd = harris_corner_detector(b, sigma, thresh, nms)
 
-    # Find matches
     m = match_descriptors(ad, len(ad), bd, len(bd), mn)
 
-    # Run RANSAC to find the homography
     H = RANSAC(m, mn[0], inlier_thresh, iters, cutoff)
 
     if draw:
-        # Mark corners and matches between images
         mark_corners(a, ad)
         mark_corners(b, bd)
         inlier_matches = draw_inliers(a, b, H, m, mn[0], inlier_thresh)
         save_image(inlier_matches, "output/inliers")
 
-    # Stitch the images together with the homography
     comb = combine_images(a, b, H)
     return comb
 
-# Project an image onto a cylinder.
-# image im: image to project.
-# float f: focal length used to take image (in pixels).
-# returns: image projected onto cylinder, then flattened.
 def cylindrical_project(im: Image, f: float):
-    # TODO: project image onto a cylinder
-    c = copy_image(im)
+    w_cyl = int(2 * f * math.atan2(im.w / 2, f))
+    h_cyl = im.h
+    c = make_image(w_cyl, h_cyl, im.c)
+    
+    w_mid = im.w / 2
+    h_mid = im.h / 2
+    
+    for j in range(h_cyl):
+        for i in range(w_cyl):
+            theta = (i - w_cyl / 2) / f
+            h = (j - h_mid) / f
+            
+            x_hat = math.sin(theta)
+            y_hat = h
+            z_hat = math.cos(theta)
+            
+            x = f * x_hat / z_hat + w_mid
+            y = f * y_hat / z_hat + h_mid
+            
+            if 0 <= x < im.w and 0 <= y < im.h:
+                for k in range(im.c):
+                    val = bilinear_interpolate(im, x, y, k)
+                    set_pixel(c, i, j, k, val)
     return c
